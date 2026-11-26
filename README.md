@@ -138,7 +138,8 @@ eminence:
 3. From the controller, verify the imported conversations using the run ID printed by the playbook.
 
    ```bash
-   python3 malcolm/verify-http.py RUN_ID      --ca ansible/.local/pki/ca.crt --password-file ansible/.local/secrets/malcolm
+   python3 malcolm/verify-http.py RUN_ID \
+     --ca ansible/.local/pki/ca.crt --password-file ansible/.local/secrets/malcolm
    ```
 
 4. On the Proxmox node, run the mirror script using the respective firewall and Eminence VM IDs, the client-side telemetry bridge, the capture bridge, and the two telemetry IPs. Use `status` to read packet counters and `disable` to remove the lab filters. Run `enable` again if either VM restarts and recreates its tap interfaces.

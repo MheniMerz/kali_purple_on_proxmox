@@ -40,7 +40,7 @@ def verify(args):
             return response.read(1024 * 1024)
 
     for kind, path in paths.items():
-        expression = f'http.uri == "{path}"'
+        expression = f'http.uri == "*{path}"'
         deadline = time.monotonic() + args.timeout
         while True:
             try:
@@ -51,7 +51,8 @@ def verify(args):
                     pcap = query("/pcap", expression)
                     request = f"GET {path} HTTP/1.".encode()
                     if pcap[:4] in PCAP_MAGIC and request in pcap and b"Kali Purple HTTP fixture\n" in pcap:
-                        print(f"{kind}: indexed in Arkime and exported {len(pcap)} bytes of matching HTTP packets")
+                        nodes = ", ".join(sorted({entry["node"] for entry in sessions["data"] if entry.get("node")}))
+                        print(f"{kind}: indexed on {nodes} and exported {len(pcap)} bytes of matching HTTP packets")
                         break
             except urllib.error.HTTPError as error:
                 if error.code not in (502, 503, 504):
