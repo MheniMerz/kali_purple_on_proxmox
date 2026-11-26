@@ -150,6 +150,8 @@ eminence:
 
 5. Rerun `ansible/eminence.yml` with `-e '{"malcolm_live_capture":true}'`. Run `ansible/verify-opnsense.yml` without the PCAP export and check its new run ID with the Arkime verifier. This checks that the HTTP requests were captured from the mirror while the OPNsense Suricata alert still arrives in Kibana.
 
+On an idle segment, tcpdump closes its timed capture file when the next matching packet arrives. If the first live run has no searchable sessions after the one-minute rotation interval, run the routed fixture again to close that file, then verify the first run ID.
+
 Capture is limited to those two IPs and TCP port 18080. Malcolm rotates raw files every minute or at 16 MiB, manages the oldest PCAP files when free disk space falls below 30 GiB, and retains Arkime session indices for seven days. [Malcolm retention settings](https://malcolm.fyi/docs/malcolm-config.html#managing-disk-usage)
 
 ## Remaining milestones
