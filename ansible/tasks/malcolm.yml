@@ -46,8 +46,8 @@
 - name: Bind Malcolm's web port to the SSH-forwarded loopback interface
   ansible.builtin.replace:
     path: "{{ malcolm_install_dir }}/docker-compose.yml"
-    regexp: '^([ \t]*-[ \t]+)0\.0\.0\.0:443:443[ \t]*$'
-    replace: '\g<1>127.0.0.1:443:443'
+    regexp: '^([ \t]*-[ \t]+)0\.0\.0\.0:443:443(/tcp)?[ \t]*$'
+    replace: '\g<1>127.0.0.1:443:443\g<2>'
 
 - name: Install Malcolm's HTTPS certificate, trust chain, and private key
   ansible.builtin.copy:
@@ -122,7 +122,6 @@
     src: malcolm.service.j2
     dest: /etc/systemd/system/kali-purple-malcolm.service
     mode: '0644'
-  register: malcolm_service_unit
 
 - name: Verify that the Compose stack publishes only the loopback HTTPS port
   ansible.builtin.shell:
@@ -138,7 +137,7 @@
   ansible.builtin.systemd_service:
     name: kali-purple-malcolm
     enabled: true
-    daemon_reload: "{{ malcolm_service_unit.changed }}"
+    daemon_reload: true
     state: started
 
 - name: Reconcile changes to the Compose service configuration
