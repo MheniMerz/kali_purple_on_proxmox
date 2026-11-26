@@ -1,0 +1,165 @@
+---
+- name: Create Malcolm installation and staging directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0750'
+  loop:
+    - "{{ malcolm_install_dir }}"
+    - "{{ malcolm_install_dir }}/.installer"
+
+- name: Download the verified upstream Malcolm installer
+  ansible.builtin.get_url:
+    url: "https://github.com/idaholab/Malcolm/releases/download/v{{ malcolm_version }}/malcolm-{{ malcolm_version }}-docker_install.zip"
+    dest: "{{ malcolm_install_dir }}/.installer/release.zip"
+    checksum: "sha256:{{ malcolm_installer_sha256 }}"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+
+- name: Unpack the upstream installer
+  ansible.builtin.unarchive:
+    src: "{{ malcolm_install_dir }}/.installer/release.zip"
+    dest: "{{ malcolm_install_dir }}/.installer"
+    remote_src: true
+    creates: "{{ malcolm_install_dir }}/.installer/{{ malcolm_release_bundle }}"
+  become_user: "{{ ansible_user }}"
+
+- name: Unpack the pinned Malcolm Compose distribution
+  ansible.builtin.unarchive:
+    src: "{{ malcolm_install_dir }}/.installer/{{ malcolm_release_bundle }}"
+    dest: "{{ malcolm_install_dir }}"
+    remote_src: true
+    extra_opts: [--strip-components=2]
+    creates: "{{ malcolm_install_dir }}/docker-compose.yml"
+  become_user: "{{ ansible_user }}"
+
+- name: Initialize Malcolm's upstream configuration
+  ansible.builtin.command:
+    argv: [./scripts/configure, --non-interactive, --defaults, --skip-splash]
+    chdir: "{{ malcolm_install_dir }}"
+    creates: "{{ malcolm_install_dir }}/config/pcap-capture.env"
+  become_user: "{{ ansible_user }}"
+
+- name: Bind Malcolm's web port to the SSH-forwarded loopback interface
+  ansible.builtin.copy:
+    dest: "{{ malcolm_install_dir }}/docker-compose.lab.yml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0640'
+    content: |
+      services:
+        nginx-proxy:
+          ports: !override
+            - "127.0.0.1:443:443"
+
+- name: Install Malcolm's HTTPS certificate, trust chain, and private key
+  ansible.builtin.copy:
+    src: "{{ lab_pki_dir }}/{{ item.src }}"
+    dest: "{{ malcolm_install_dir }}/nginx/certs/{{ item.dest }}"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: malcolm.crt, dest: cert.pem, mode: '0644'}
+    - {src: malcolm.key, dest: key.pem, mode: '0600'}
+  no_log: true
+  diff: false
+  register: malcolm_tls_files
+
+- name: Generate Malcolm's TLS group parameters
+  ansible.builtin.command:
+    argv: [openssl, genpkey, -genparam, -algorithm, DH, -pkeyopt, group:ffdhe2048, -out, nginx/certs/dhparam.pem]
+    chdir: "{{ malcolm_install_dir }}"
+    creates: "{{ malcolm_install_dir }}/nginx/certs/dhparam.pem"
+  become_user: "{{ ansible_user }}"
+
+- name: Initialize Malcolm's authenticated services
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      umask 077
+      IFS= read -r password
+      sha=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
+      bcrypt=$(printf '%s\n' "$password" | htpasswd -niB {{ malcolm_admin_user | quote }} | cut -d: -f2)
+      ./scripts/auth_setup --auth-noninteractive --auth-method basic \
+        --auth-admin-username {{ malcolm_admin_user | quote }} \
+        --auth-admin-password-openssl "$sha" --auth-admin-password-htpasswd "$bcrypt" \
+        --auth-arkime-password "$(openssl rand -hex 32)" \
+        --auth-generate-valkey-password --auth-generate-opensearch-internal-creds
+      touch .lab-auth-configured
+    stdin: "{{ malcolm_admin_password }}"
+    executable: /bin/bash
+    chdir: "{{ malcolm_install_dir }}"
+    creates: "{{ malcolm_install_dir }}/.lab-auth-configured"
+  become_user: "{{ ansible_user }}"
+  no_log: true
+
+- name: Configure the capture interface and small rotation windows
+  ansible.builtin.lineinfile:
+    path: "{{ malcolm_install_dir }}/config/pcap-capture.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+  loop:
+    - {key: PCAP_ENABLE_NETSNIFF, value: "false"}
+    - {key: PCAP_ENABLE_TCPDUMP, value: "{{ malcolm_live_capture | bool | ternary('true', 'false') }}"}
+    - {key: PCAP_IFACE, value: "{{ malcolm_capture_interface }}"}
+    - {key: PCAP_IFACE_TWEAK, value: "false"}
+    - {key: PCAP_ROTATE_MEGABYTES, value: "16"}
+    - {key: PCAP_ROTATE_MINUTES, value: "1"}
+    - {key: PCAP_FILTER, value: "'host {{ malcolm_fixture_client_ip }} and host {{ malcolm_fixture_soc_ip }} and tcp port 18080'"}
+
+- name: Enable disk pressure and age limits for Malcolm artifacts
+  ansible.builtin.lineinfile:
+    path: "{{ malcolm_install_dir }}/config/arkime.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+  loop:
+    - {key: MANAGE_PCAP_FILES, value: "true"}
+    - {key: ARKIME_FREESPACEG, value: "30"}
+    - {key: INDEX_MANAGEMENT_ENABLED, value: "true"}
+    - {key: INDEX_MANAGEMENT_RETENTION_TIME, value: "7d"}
+
+- name: Install the capture interface and Malcolm boot service
+  ansible.builtin.template:
+    src: malcolm.service.j2
+    dest: /etc/systemd/system/kali-purple-malcolm.service
+    mode: '0644'
+  register: malcolm_service_unit
+
+- name: Verify that the Compose stack publishes only the loopback HTTPS port
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      {{ malcolm_compose | join(' ') }} config --format json |
+        python3 -c 'import json,sys; d=json.load(sys.stdin); ports=[(name, port.get("host_ip"),port.get("target")) for name,s in d["services"].items() for port in s.get("ports", [])]; assert ports == [("nginx-proxy","127.0.0.1",443)], ports'
+    executable: /bin/bash
+    chdir: "{{ malcolm_install_dir }}"
+  changed_when: false
+
+- name: Enable and start Malcolm
+  ansible.builtin.systemd_service:
+    name: kali-purple-malcolm
+    enabled: true
+    daemon_reload: "{{ malcolm_service_unit.changed }}"
+    state: started
+
+- name: Reconcile changes to the Compose service configuration
+  ansible.builtin.command:
+    argv: "{{ malcolm_compose + ['up', '-d', '--remove-orphans'] }}"
+    chdir: "{{ malcolm_install_dir }}"
+  register: malcolm_compose_result
+  changed_when: >-
+    malcolm_compose_result.stderr is search('(?m) (Created|Recreated|Started|Removed)\s*$')
+
+- name: Reload the Malcolm HTTPS proxy after certificate changes
+  ansible.builtin.command:
+    argv: "{{ malcolm_compose + ['exec', '-T', 'nginx-proxy', 'nginx', '-s', 'reload'] }}"
+    chdir: "{{ malcolm_install_dir }}"
+  when: malcolm_tls_files.changed
+  register: malcolm_tls_reload
+  until: malcolm_tls_reload.rc == 0
+  retries: 10
+  delay: 5

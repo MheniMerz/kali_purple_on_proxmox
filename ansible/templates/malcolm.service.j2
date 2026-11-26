@@ -1,0 +1,18 @@
+[Unit]
+Description=Kali Eminence Malcolm stack
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={{ malcolm_install_dir }}
+ExecStartPre=/usr/sbin/sysctl -w net.ipv6.conf.{{ malcolm_capture_interface }}.disable_ipv6=1
+ExecStartPre=/usr/sbin/ip link set dev {{ malcolm_capture_interface }} up promisc on
+ExecStart=/usr/bin/{{ malcolm_compose | join(' ') }} up -d --remove-orphans
+ExecStop=/usr/bin/{{ malcolm_compose | join(' ') }} down
+TimeoutStartSec=1200
+
+[Install]
+WantedBy=multi-user.target

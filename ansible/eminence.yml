@@ -1,0 +1,67 @@
+---
+- name: Prepare Malcolm's HTTPS certificate
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require one Eminence guest in the inventory
+      ansible.builtin.assert:
+        that: groups.get('eminence', []) | length == 1
+        fail_msg: Add the verified Eminence management address and capture interface to the inventory.
+
+    - name: Issue the Malcolm loopback server certificate from the lab CA
+      ansible.builtin.include_tasks: tasks/pki_service.yml
+      vars:
+        lab_pki_service:
+          name: malcolm
+          subject_alt_names: [IP:127.0.0.1, DNS:localhost]
+          usages: [serverAuth]
+
+- name: Deploy Malcolm on Kali Eminence
+  hosts: eminence
+  gather_facts: false
+  become: true
+  vars:
+    malcolm_version: "26.10.0"
+    malcolm_installer_sha256: 6eed0c78924658ebc430c19511166dde9a853e23f4730c80500b87f64941cc25
+    malcolm_release_bundle: malcolm_20261029_120008_36bb3a612.tar.gz
+    malcolm_install_dir: /opt/kali-purple-malcolm
+    malcolm_admin_user: labadmin
+    malcolm_admin_password: "{{ lookup('ansible.builtin.password', lab_secrets_dir ~ '/malcolm', length=40, chars=['ascii_letters', 'digits']) }}"
+    malcolm_live_capture: false
+    malcolm_compose: [docker, compose, --profile, malcolm, -f, docker-compose.yml, -f, docker-compose.lab.yml]
+  pre_tasks:
+    - name: Wait for Eminence to complete Cloud-Init
+      ansible.builtin.import_tasks: tasks/guest_ready.yml
+
+    - name: Require isolated capture configuration on a capable Debian guest
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Debian'
+          - ansible_facts.distribution_major_version == '12'
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_facts.memtotal_mb >= 24000
+          - ansible_facts.processor_vcpus >= 8
+          - malcolm_capture_interface is match('^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$')
+          - malcolm_capture_interface != ansible_facts.default_ipv4.interface
+          - malcolm_fixture_client_ip is match('^[0-9.]+$')
+          - malcolm_fixture_soc_ip is match('^[0-9.]+$')
+          - malcolm_fixture_client_ip != malcolm_fixture_soc_ip
+
+    - name: Check that the capture NIC has no addresses
+      ansible.builtin.command:
+        argv: [ip, -j, address, show, dev, "{{ malcolm_capture_interface }}"]
+      register: malcolm_capture_addresses
+      changed_when: false
+
+    - name: Require the capture NIC to be addressless
+      ansible.builtin.assert:
+        that: (malcolm_capture_addresses.stdout | from_json | first).addr_info | length == 0
+
+  tasks:
+    - name: Prepare Docker and its signed package repository
+      ansible.builtin.import_tasks: tasks/malcolm_docker.yml
+
+    - name: Configure and start the pinned Malcolm release
+      ansible.builtin.import_tasks: tasks/malcolm.yml
