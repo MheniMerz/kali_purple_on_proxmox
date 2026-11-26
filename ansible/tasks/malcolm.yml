@@ -114,6 +114,7 @@
     - {key: MANAGE_PCAP_FILES, value: "true"}
     - {key: ARKIME_FREESPACEG, value: "30"}
     - {key: INDEX_MANAGEMENT_ENABLED, value: "true"}
+    - {key: INDEX_MANAGEMENT_OPTIMIZATION_PERIOD, value: "1d"}
     - {key: INDEX_MANAGEMENT_RETENTION_TIME, value: "7d"}
 
 - name: Install the capture interface and Malcolm boot service
