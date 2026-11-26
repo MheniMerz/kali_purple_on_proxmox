@@ -168,3 +168,57 @@ run "reject_firewall_bridge_bypass" {
 
   expect_failures = [proxmox_vm_qemu.opnsense]
 }
+
+run "plan_eminence_with_dedicated_capture_bridge" {
+  command = plan
+
+  variables {
+    soc_lab_cidr = "203.0.113.11/24"
+    opnsense = {
+      vm_id       = 6103
+      iso         = "local:iso/OPNsense-dvd-amd64.iso"
+      soc_bridge  = "vmbr21"
+      client_cidr = "198.51.100.1/24"
+      soc_cidr    = "203.0.113.1/24"
+    }
+    eminence = {
+      vm_id          = 6104
+      capture_bridge = "vmbr22"
+    }
+  }
+
+  assert {
+    condition = (
+      length(proxmox_vm_qemu.eminence) == 1 &&
+      proxmox_vm_qemu.eminence[0].vmid == 6104 &&
+      proxmox_vm_qemu.eminence[0].ipconfig0 == "ip=dhcp" &&
+      one([for nic in proxmox_vm_qemu.eminence[0].network : nic.bridge if nic.id == 0]) == "vmbr10" &&
+      one([for nic in proxmox_vm_qemu.eminence[0].network : nic.bridge if nic.id == 1]) == "vmbr22" &&
+      output.eminence_capture.source_vm_id == 6103 &&
+      output.eminence_capture.source_nic == 0 &&
+      output.eminence_capture.capture_nic == 1
+    )
+    error_message = "Eminence must use DHCP on management and a separate mirroring interface."
+  }
+}
+
+run "reject_eminence_on_management_bridge" {
+  command = plan
+
+  variables {
+    soc_lab_cidr = "203.0.113.11/24"
+    opnsense = {
+      vm_id       = 6103
+      iso         = "local:iso/OPNsense-dvd-amd64.iso"
+      soc_bridge  = "vmbr21"
+      client_cidr = "198.51.100.1/24"
+      soc_cidr    = "203.0.113.1/24"
+    }
+    eminence = {
+      vm_id          = 6104
+      capture_bridge = "vmbr10"
+    }
+  }
+
+  expect_failures = [proxmox_vm_qemu.eminence]
+}
