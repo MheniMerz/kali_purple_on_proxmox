@@ -1,0 +1,82 @@
+---
+- name: Start the offline HTTP fixture capture
+  hosts: lab_clients
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Require the routed lab
+      ansible.builtin.assert:
+        that: lab_gateway is defined
+
+    - name: Identify the client telemetry interface
+      ansible.builtin.command:
+        argv: [ip, -j, -4, route, get, "{{ lab_soc_lab_ip }}", from, "{{ lab_address }}"]
+      register: lab_capture_route
+      changed_when: false
+
+    - name: Require a route through OPNsense
+      ansible.builtin.assert:
+        that: (lab_capture_route.stdout | from_json | first).gateway | default('') == lab_gateway
+
+    - name: Install tcpdump for the offline fixture
+      ansible.builtin.apt:
+        name: tcpdump
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create a private capture directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: kali-purple-http-
+      register: lab_fixture_capture
+
+    - name: Capture only the routed lab HTTP conversation for at most three minutes
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - "--unit={{ lab_fixture_capture.path | basename }}"
+          - --property=RuntimeMaxSec=180s
+          - /usr/bin/tcpdump
+          - -i
+          - "{{ (lab_capture_route.stdout | from_json | first).dev }}"
+          - -nn
+          - -s
+          - "0"
+          - -U
+          - -c
+          - "2048"
+          - -Z
+          - root
+          - -w
+          - "{{ lab_fixture_capture.path }}/fixture.pcap"
+          - "host {{ lab_address }} and host {{ lab_soc_lab_ip }} and tcp port 18080"
+
+    - name: Wait for tcpdump to create the capture
+      ansible.builtin.wait_for:
+        path: "{{ lab_fixture_capture.path }}/fixture.pcap"
+        state: present
+        timeout: 10
+
+- name: Exercise the same routed fixture and Kibana alert
+  ansible.builtin.import_playbook: verify-opnsense.yml
+
+- name: Export the offline capture
+  hosts: lab_clients
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Stop tcpdump and close the PCAP
+      ansible.builtin.systemd_service:
+        name: "{{ lab_fixture_capture.path | basename }}"
+        state: stopped
+
+    - name: Fetch the fixture into the ignored controller runtime directory
+      ansible.builtin.fetch:
+        src: "{{ lab_fixture_capture.path }}/fixture.pcap"
+        dest: "{{ lab_fixture_pcap | default(lab_runtime_dir ~ '/v03-import.pcap') }}"
+        flat: true
+
+    - name: Remove the transient capture directory
+      ansible.builtin.file:
+        path: "{{ lab_fixture_capture.path }}"
+        state: absent
