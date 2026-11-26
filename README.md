@@ -107,11 +107,50 @@ Review the plan with `terraform -chdir=terraform plan -var-file=routed.tfvars -o
 4. Add [the lab rule](opnsense/kali-purple-fixture.rules) under `/usr/local/etc/suricata/rules/` on OPNsense, then enable Suricata in IDS mode on the client-side interface only. Enable EVE syslog output and configure an RFC 5424 TLS IPv4 remote logging destination for application `suricata` at level `info`. Use the Heliotrope telemetry IP and port `6514` and select the imported client certificate. Apply the changes. [OPNsense IDS settings](https://docs.opnsense.org/manual/ips.html) · [OPNsense remote logging settings](https://docs.opnsense.org/manual/settingsmenu.html#logging)
 5. Run `ansible/verify.yml` for the original journal fixture, then `ansible/verify-opnsense.yml` with the same inventory and SSH arguments. The second playbook starts a temporary HTTP listener on the SOC telemetry IP, sends the control and positive requests from Heliotrope, and checks for exactly one Suricata alert for the positive connection and none for the control. In Kibana Discover, use **Kali Purple lab logs** and filter by `event.dataset: kali_purple_lab.suricata` and `suricata.alert.signature_id: 9900101`.
 
+## Add Malcolm on Kali Eminence
+
+The optional Eminence VM runs Malcolm 26.10.0 on Debian 12 with 8 vCPUs, 32 GiB RAM, and a 160 GiB disk. Use a third isolated Linux bridge with no host address, physical uplink, or other guest ports. The management NIC uses DHCP. The capture NIC has no address. [Malcolm system requirements](https://malcolm.fyi/docs/system-requirements.html)
+
+```hcl
+# terraform/eminence.tfvars
+eminence = {
+  vm_id          = 6104
+  capture_bridge = "vmbr22"
+}
+```
+
+Review a plan with `terraform -chdir=terraform plan -var-file=routed.tfvars -var-file=eminence.tfvars -out=eminence.tfplan`. An existing routed lab should gain only one VM. After applying the reviewed plan, get the NIC assignments with `terraform -chdir=terraform output -json eminence_capture`. Match the guest-agent interface MACs with `net0` and `net1` on Proxmox. Verify the guest SSH key and add the management IPv4 address and capture-interface name to a local inventory.
+
+```yaml
+# ansible/.local/eminence.yml (example inventory)
+eminence:
+  hosts:
+    kali-eminence:
+      ansible_host: 192.0.2.14
+      ansible_user: ansible
+      malcolm_capture_interface: ens19
+      malcolm_fixture_client_ip: 198.51.100.12
+      malcolm_fixture_soc_ip: 203.0.113.11
+```
+
+1. Run `ansible/eminence.yml` with the Eminence inventory and verified SSH settings. It starts Malcolm with live capture disabled. Open an SSH local forward from `127.0.0.1:8444` on the controller to `127.0.0.1:443` on Eminence. Open `https://127.0.0.1:8444/arkime/sessions` after trusting `ansible/.local/pki/ca.crt`. Sign in as `labadmin` with the password from `ansible/.local/secrets/malcolm`.
+2. Run `ansible/capture-http-fixture.yml` with the routed Debian guest inventory. It exercises the existing Kibana fixture and saves the two HTTP conversations to `ansible/.local/v03-import.pcap`. Copy it to Malcolm's `/opt/kali-purple-malcolm/pcap/upload` directory using SSH, or upload it using Malcolm's browser UI. [Malcolm PCAP processing](https://malcolm.fyi/docs/contributing-pcap.html)
+3. From the controller, verify the imported conversations using the run ID printed by the playbook.
+
+   ```bash
+   python3 malcolm/verify-http.py RUN_ID      --ca ansible/.local/pki/ca.crt --password-file ansible/.local/secrets/malcolm
+   ```
+
+4. On the Proxmox node, run the mirror script using the respective firewall and Eminence VM IDs, the client-side telemetry bridge, the capture bridge, and the two telemetry IPs. Use `status` to read packet counters and `disable` to remove the lab filters. Run `enable` again if either VM restarts and recreates its tap interfaces.
+
+   ```bash
+   bash proxmox/mirror-http-fixture.sh enable 6103 6104 vmbr20 vmbr22 198.51.100.12 203.0.113.11
+   ```
+
+5. Rerun `ansible/eminence.yml` with `-e '{"malcolm_live_capture":true}'`. Run `ansible/verify-opnsense.yml` without the PCAP export and check its new run ID with the Arkime verifier. This checks that the HTTP requests were captured from the mirror while the OPNsense Suricata alert still arrives in Kibana.
+
+Capture is limited to those two IPs and TCP port 18080. Malcolm rotates raw files every minute or at 16 MiB, manages the oldest PCAP files when free disk space falls below 30 GiB, and retains Arkime session indices for seven days. [Malcolm retention settings](https://malcolm.fyi/docs/malcolm-config.html#managing-disk-usage)
+
 ## Remaining milestones
 
-First validate the VM lifecycle and alert flow on the intended Proxmox host. Record the host version, template digest, and measured resource use.
-
-1. Add Byzantium as an OPNsense gateway. Use an isolated HTTP fixture to verify routed firewall events and Suricata alert ingestion.
-2. Add Kali Eminence with Malcolm. Validate a benign capture fixture, then prove live traffic delivery from the selected mirror or tap and set a retention policy.
-3. Add OpenCTI and Greenbone as independently deployable Kali Violet services with their own capacity and version checks.
-
+Add OpenCTI and Greenbone as independently deployable Kali Violet services with their own capacity and version checks.
