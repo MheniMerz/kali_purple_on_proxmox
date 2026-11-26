@@ -30,7 +30,7 @@
     malcolm_admin_user: labadmin
     malcolm_admin_password: "{{ lookup('ansible.builtin.password', lab_secrets_dir ~ '/malcolm', length=40, chars=['ascii_letters', 'digits']) }}"
     malcolm_live_capture: false
-    malcolm_compose: [docker, compose, --profile, malcolm, -f, docker-compose.yml, -f, docker-compose.lab.yml]
+    malcolm_compose: [docker, compose, --profile, malcolm, -f, docker-compose.yml]
   pre_tasks:
     - name: Wait for Eminence to complete Cloud-Init
       ansible.builtin.import_tasks: tasks/guest_ready.yml

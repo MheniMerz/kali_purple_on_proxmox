@@ -7,10 +7,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+User={{ ansible_user }}
 WorkingDirectory={{ malcolm_install_dir }}
-ExecStartPre=/usr/sbin/sysctl -w net.ipv6.conf.{{ malcolm_capture_interface }}.disable_ipv6=1
-ExecStartPre=/usr/sbin/ip link set dev {{ malcolm_capture_interface }} up promisc on
-ExecStart=/usr/bin/{{ malcolm_compose | join(' ') }} up -d --remove-orphans
+ExecStartPre=+/usr/sbin/sysctl -w net.ipv6.conf.{{ malcolm_capture_interface }}.disable_ipv6=1
+ExecStartPre=+/usr/sbin/ip link set dev {{ malcolm_capture_interface }} up promisc on
+ExecStart={{ malcolm_install_dir }}/scripts/start
 ExecStop=/usr/bin/{{ malcolm_compose | join(' ') }} down
 TimeoutStartSec=1200
 

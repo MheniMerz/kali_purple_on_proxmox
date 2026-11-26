@@ -44,16 +44,10 @@
   become_user: "{{ ansible_user }}"
 
 - name: Bind Malcolm's web port to the SSH-forwarded loopback interface
-  ansible.builtin.copy:
-    dest: "{{ malcolm_install_dir }}/docker-compose.lab.yml"
-    owner: "{{ ansible_user }}"
-    group: "{{ ansible_user }}"
-    mode: '0640'
-    content: |
-      services:
-        nginx-proxy:
-          ports: !override
-            - "127.0.0.1:443:443"
+  ansible.builtin.replace:
+    path: "{{ malcolm_install_dir }}/docker-compose.yml"
+    regexp: '^([ \t]*-[ \t]+)0\.0\.0\.0:443:443[ \t]*$'
+    replace: '\g<1>127.0.0.1:443:443'
 
 - name: Install Malcolm's HTTPS certificate, trust chain, and private key
   ansible.builtin.copy:
