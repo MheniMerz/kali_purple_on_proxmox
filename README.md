@@ -12,7 +12,7 @@ The two roles come from the Kali Purple SOC-In-A-Box design. This release uses D
 ## Prerequisites
 
 - A Proxmox node with a trusted API certificate, a VM datastore, and a dedicated lab pool. The default guests need a combined 5 vCPUs, 9 GiB RAM, and 96 GiB of virtual disks. Leave headroom for the host and storage.
-- A Debian 12 AMD64 Cloud-Init template on the target node and datastore, with Python 3, an SSH server, and the QEMU guest agent installed. Use SeaBIOS, a `serial0` console, a `scsi0` root disk, and an `ide2` Cloud-Init drive. The template root disk must fit the smaller VM disk size. Verify the base image signature and checksum and record the digest and template name. [Debian cloud images](https://cloud.debian.org/images/cloud/bookworm/latest/), [Proxmox Cloud-Init guide](https://github.com/proxmox/pve-docs/blob/master/qm-cloud-init.adoc)
+- A Debian 12 AMD64 Cloud-Init template on the target node and datastore, with Python 3, an SSH server, and the QEMU guest agent installed. Use SeaBIOS, a `serial0` console, a `scsi0` root disk, and an `ide2` Cloud-Init drive. The template root disk must fit the smaller VM disk size. Verify the base image signature and checksum and record the digest and template name. If you boot a VM to prepare the template, run `sudo cloud-init clean --logs --machine-id` inside it and power it off before converting it to a template. This gives each DHCP clone its own machine identity. [Cloud-Init clean](https://cloudinit.readthedocs.io/en/latest/reference/cli.html#clean), [Debian cloud images](https://cloud.debian.org/images/cloud/bookworm/latest/), [Proxmox Cloud-Init guide](https://github.com/proxmox/pve-docs/blob/master/qm-cloud-init.adoc)
 - A management bridge reachable from the controller and an isolated lab bridge with no physical uplink or gateway. Reserve the VM IDs and static addresses. Both lab addresses belong to the same subnet, separate from management. The guests need management-side DNS and package access to Debian mirrors and `artifacts.elastic.co`.
 - Management access from the controller to both guests on TCP 22 and from the workstation to Kibana on the SOC management address at TCP 5601. Allow client access to Elasticsearch on the SOC lab address at TCP 9200. Both VM NICs use Proxmox firewall hooks. Enable and configure the relevant Proxmox rules and keep management services private.
 - A controller with Terraform 1.7 or later in the 1.x series, Python 3.12 or later, and an SSH key. Trust the Proxmox host CA on the controller and confirm new SSH host keys through the Proxmox console before connecting.
@@ -154,6 +154,65 @@ On an idle segment, tcpdump closes its timed capture file when the next matching
 
 Capture is limited to those two IPs and TCP port 18080. Malcolm rotates raw files every minute or at 16 MiB, manages the oldest PCAP files when free disk space falls below 30 GiB, and retains Arkime session indices for seven days. [Malcolm retention settings](https://malcolm.fyi/docs/malcolm-config.html#managing-disk-usage)
 
-## Remaining milestones
+## Add OpenCTI and Greenbone on Kali Violet
 
-Add OpenCTI and Greenbone as independently deployable Kali Violet services with their own capacity and version checks.
+OpenCTI and Greenbone are independent options. Each clones the Debian template and uses DHCP for management. OpenCTI needs 8 vCPUs, 24 GiB RAM, and a 120 GiB disk. Greenbone needs 4 vCPUs, 8 GiB RAM, and an 80 GiB disk. Greenbone also needs a distinct IPv4 address on a directly attached isolated bridge such as Heliotrope's telemetry bridge. The controller needs SSH access to both management addresses. The guests need HTTPS access to the Docker repositories and their respective container registries.
+
+Save either or both options in an ignored `terraform/violet.tfvars`. Replace the VM IDs, bridge, and discovery address with reservations for your lab.
+
+```hcl
+opencti = { vm_id = 6105 }
+
+greenbone = {
+  vm_id            = 6106
+  discovery_bridge = "vmbr20"
+  discovery_cidr   = "198.51.100.13/24"
+}
+```
+
+Include the variable files for any previously deployed options when you plan. Confirm the plan adds only the selected Violet VMs before applying it.
+
+```bash
+terraform -chdir=terraform plan -var-file=routed.tfvars -var-file=eminence.tfvars \
+  -var-file=violet.tfvars -out=violet.tfplan
+terraform -chdir=terraform apply violet.tfplan
+terraform -chdir=terraform output -json violet_guests
+```
+
+Get each management lease from the Proxmox console or guest agent and confirm each SSH host key there before accepting it. If multiple guests receive the same lease, check the template's machine identity. On an affected Debian guest using systemd-networkd, find the active `.network` file with `networkctl status eth0`. Set `ClientIdentifier=mac` under `[DHCPv4]` in a drop-in under `/etc/systemd/network/<name>.network.d/`, then run `networkctl reload` and `networkctl reconfigure eth0` from the guest console. Verify the new lease and key before connecting.
+
+Put the selected guests in a private `ansible/.local/violet.yml` inventory. The Greenbone target is a single lab peer on the same isolated segment. Its Docker bridge firewall allows ICMP echo traffic to that peer and confines other container traffic to the guest's Docker network.
+
+```yaml
+opencti:
+  hosts:
+    kali-violet-opencti:
+      ansible_host: 192.0.2.15
+      ansible_user: ansible
+greenbone:
+  hosts:
+    kali-violet-greenbone:
+      ansible_host: 192.0.2.16
+      ansible_user: ansible
+      greenbone_discovery_address: 198.51.100.13
+      greenbone_discovery_target: 198.51.100.12
+```
+
+Run the corresponding `ansible/opencti.yml` or `ansible/greenbone.yml` with that inventory and verified SSH settings. Ansible checks guest capacity and stores generated credentials under `ansible/.local/secrets`. First startup includes container image downloads and, for Greenbone, feed initialization. [OpenCTI deployment](https://docs.opencti.io/latest/deployment/installation/), [Greenbone Community Containers](https://greenbone.github.io/docs/latest/22.4/container/)
+
+### Verify OpenCTI
+
+Forward controller port 8480 to `127.0.0.1:8080` on the OpenCTI guest using SSH. Open `http://127.0.0.1:8480` and sign in as `admin@violet.invalid` with `admin_password` from the private `opencti.json` credentials file. The verifier imports three synthetic STIX objects and checks that the indicator and its relationship are searchable. Run it through the same forward with the version-matched SDK.
+
+```bash
+python -m pip install pycti==7.261127.0
+python opencti/verify-fixture.py --credentials ansible/.local/secrets/opencti.json
+```
+
+### Verify Greenbone
+
+Forward a controller port to `127.0.0.1:443` on the Greenbone guest using SSH. The Community stack creates a self-signed TLS certificate. Verify its fingerprint against the guest console before trusting it. Sign in as `admin` with the generated password in `ansible/.local/secrets/greenbone`.
+
+Once the feed has initialized, create a single-host target with the inventory's `greenbone_discovery_target` address and set its alive test to **ICMP Ping**. Create a task using **Host Discovery**, run it once, and open the resulting report. Confirm the report lists the intended lab host and record the report ID. Record the manager and scanner versions with `docker compose exec -T gvmd gvmd --version` and `docker compose exec -T ospd-openvas ospd-openvas --version` in `/opt/kali-violet-greenbone` on the guest.
+
+Rerun the deployment playbooks and check Terraform for drift with the same variable files. Rerun the routed HTTP fixture and Malcolm live capture verification to check the existing telemetry path.
