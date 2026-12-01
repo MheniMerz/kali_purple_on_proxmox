@@ -1,0 +1,16 @@
+add table inet violet_gvm
+delete table inet violet_gvm
+table inet violet_gvm {
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        iifname "br-violetgvm" oifname != "br-violetgvm" ct state established,related accept
+        iifname "br-violetgvm" oifname "{{ greenbone_discovery_interface }}" ip daddr {{ greenbone_discovery_target }} icmp type echo-request counter accept
+        iifname "br-violetgvm" oifname != "br-violetgvm" counter drop
+    }
+
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "br-violetgvm" ct state established,related accept
+        iifname "br-violetgvm" counter drop
+    }
+}

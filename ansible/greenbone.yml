@@ -1,0 +1,160 @@
+---
+- name: Deploy Greenbone on Kali Violet
+  hosts: greenbone
+  become: true
+  gather_facts: false
+  vars:
+    greenbone_dir: /opt/kali-violet-greenbone
+    greenbone_compose_commit: 6a18bf1b6fab80c2ee252dd726678647cc8fb0b6
+    greenbone_compose_sha256: 5b5117a7c200491de13bc7b79c97dc858c016c51017982d8f1de7ca077c1a868
+    greenbone_admin_password: "{{ lookup('ansible.builtin.password', lab_secrets_dir ~ '/greenbone', length=40, chars=['ascii_letters', 'digits']) }}"
+  pre_tasks:
+    - name: Wait for Violet to complete Cloud-Init
+      ansible.builtin.import_tasks: tasks/guest_ready.yml
+
+    - name: Verify the Greenbone guest capacity and discovery settings
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Debian"
+          - ansible_facts.distribution_major_version == "12"
+          - ansible_facts.architecture == "x86_64"
+          - ansible_facts.processor_vcpus >= 4
+          - ansible_facts.memtotal_mb >= 7500
+          - (ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first).size_total >= 70 * 1024**3
+          - greenbone_discovery_target is match('^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$')
+          - greenbone_discovery_address != greenbone_discovery_target
+          - greenbone_discovery_address != ansible_host
+
+    - name: Resolve the route to the single discovery target
+      ansible.builtin.command:
+        argv: [ip, -j, -4, route, get, "{{ greenbone_discovery_target }}"]
+      register: greenbone_ip_route
+      changed_when: false
+
+    - name: Verify the target is directly attached to the discovery NIC
+      ansible.builtin.assert:
+        that:
+          - greenbone_route.prefsrc == greenbone_discovery_address
+          - greenbone_route.gateway is undefined
+          - greenbone_route.dev is match('^[a-zA-Z0-9_-]+$')
+      vars:
+        greenbone_route: "{{ greenbone_ip_route.stdout | from_json | first }}"
+
+  tasks:
+    - name: Install the package and firewall dependencies
+      ansible.builtin.apt:
+        name: [ca-certificates, gpg, nftables]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install Docker Engine and Compose
+      ansible.builtin.import_tasks: tasks/docker_engine.yml
+
+    - name: Prepare the service and systemd override directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ greenbone_dir }}", mode: '0700'}
+        - {path: /etc/systemd/system/docker.service.d, mode: '0755'}
+
+    - name: Limit Greenbone container egress to discovery pings
+      ansible.builtin.template:
+        src: greenbone-discovery.nft.j2
+        dest: /etc/greenbone-discovery.nft
+        mode: '0644'
+        validate: '/usr/sbin/nft -c -f %s'
+      vars:
+        greenbone_discovery_interface: "{{ (greenbone_ip_route.stdout | from_json | first).dev }}"
+      register: greenbone_policy
+
+    - name: Install the discovery firewall service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/kali-violet-greenbone-scope.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Limit Greenbone containers to the isolated discovery target
+          Before=docker.service
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/sbin/nft -f /etc/greenbone-discovery.nft
+      register: greenbone_policy_unit
+
+    - name: Require the discovery firewall before Docker starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/docker.service.d/greenbone-scope.conf
+        mode: '0644'
+        content: |
+          [Unit]
+          Requires=kali-violet-greenbone-scope.service
+          After=kali-violet-greenbone-scope.service
+      register: greenbone_policy_docker
+
+    - name: Activate the discovery firewall before creating containers
+      ansible.builtin.systemd_service:
+        name: kali-violet-greenbone-scope.service
+        daemon_reload: "{{ greenbone_policy_unit.changed or greenbone_policy_docker.changed }}"
+        state: "{{ 'restarted' if greenbone_policy.changed else 'started' }}"
+
+    - name: Fetch the verified upstream Greenbone Compose manifest
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/greenbone/docs/{{ greenbone_compose_commit }}/src/_static/compose.yaml"
+        checksum: "sha256:{{ greenbone_compose_sha256 }}"
+        dest: "{{ greenbone_dir }}/compose.yaml"
+        mode: '0600'
+
+    - name: Connect the Compose services to the confined bridge
+      ansible.builtin.copy:
+        dest: "{{ greenbone_dir }}/compose.override.yaml"
+        mode: '0600'
+        content: |
+          networks:
+            default:
+              driver: bridge
+              enable_ipv6: false
+              driver_opts:
+                com.docker.network.bridge.name: br-violetgvm
+
+    - name: Reconcile the Greenbone containers
+      ansible.builtin.command:
+        argv: [docker, compose, up, -d, nginx, ospd-openvas, openvasd, openvas]
+        chdir: "{{ greenbone_dir }}"
+      async: 2400
+      poll: 15
+      register: greenbone_compose
+      changed_when: greenbone_compose.stderr is search('(?m) (Created|Recreated|Started)\s*$')
+
+    - name: Prepare the controller credentials directory
+      ansible.builtin.file:
+        path: "{{ lab_secrets_dir }}"
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
+      become: false
+
+    - name: Check the initialization receipt
+      ansible.builtin.stat:
+        path: "{{ greenbone_dir }}/.admin-initialized"
+      register: greenbone_admin_receipt
+
+    - name: Initialize the local Greenbone administrator
+      when: not greenbone_admin_receipt.stat.exists
+      block:
+        - name: Set the admin password once the database is ready
+          ansible.builtin.command:
+            argv: [docker, compose, exec, -T, -u, gvmd, gvmd, gvmd, --user=admin, "--new-password={{ greenbone_admin_password }}"]
+            chdir: "{{ greenbone_dir }}"
+          register: greenbone_admin
+          until: greenbone_admin.rc == 0
+          retries: 90
+          delay: 10
+          no_log: true
+
+        - name: Record successful password initialization
+          ansible.builtin.copy:
+            content: "initialized\n"
+            dest: "{{ greenbone_dir }}/.admin-initialized"
+            mode: '0600'
