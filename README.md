@@ -211,7 +211,7 @@ python opencti/verify-fixture.py --credentials ansible/.local/secrets/opencti.js
 
 ### Verify Greenbone
 
-Forward a controller port to `127.0.0.1:443` on the Greenbone guest using SSH. The Community stack creates a self-signed TLS certificate. Verify its fingerprint against the guest console before trusting it. Sign in as `admin` with the generated password in `ansible/.local/secrets/greenbone`.
+Forward controller port 8443 to `127.0.0.1:443` on the Greenbone guest using SSH and open `https://localhost:8443`. The Community stack creates a self-signed TLS certificate for `localhost`. Verify its fingerprint against the guest console before trusting it. Sign in as `admin` with the generated password in `ansible/.local/secrets/greenbone`.
 
 Once the feed has initialized, create a single-host target with the inventory's `greenbone_discovery_target` address and set its alive test to **ICMP Ping**. Create a task using **Host Discovery**, run it once, and open the resulting report. Confirm the report lists the intended lab host and record the report ID. Record the manager and scanner versions with `docker compose exec -T gvmd gvmd --version` and `docker compose exec -T ospd-openvas ospd-openvas --version` in `/opt/kali-violet-greenbone` on the guest.
 
