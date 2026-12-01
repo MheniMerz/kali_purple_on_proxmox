@@ -1,0 +1,129 @@
+name: kali-violet-opencti
+services:
+  redis:
+    image: redis:8.10.1
+    restart: unless-stopped
+    networks: [backend]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.21
+    restart: unless-stopped
+    networks: [backend]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    environment:
+      discovery.type: single-node
+      xpack.ml.enabled: "false"
+      xpack.security.enabled: "false"
+      thread_pool.search.queue_size: "5000"
+      ES_JAVA_OPTS: -Xms4g -Xmx4g
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 5s
+      timeout: 4s
+      retries: 50
+
+  minio:
+    image: pgsty/silo:release.2026-10-26t00-00-00z
+    restart: unless-stopped
+    networks: [backend]
+    command: server /data
+    volumes: [s3data:/data]
+    environment:
+      MINIO_ROOT_USER: opencti
+      MINIO_ROOT_PASSWORD: ${OPENCTI_STORAGE_PASSWORD}
+    healthcheck:
+      test: [CMD, mc, ready, local]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    restart: unless-stopped
+    networks: [backend]
+    volumes:
+      - amqpdata:/var/lib/rabbitmq
+      - ./rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    environment:
+      RABBITMQ_DEFAULT_USER: opencti
+      RABBITMQ_DEFAULT_PASS: ${OPENCTI_QUEUE_PASSWORD}
+      RABBITMQ_NODENAME: rabbit01@localhost
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 10s
+      timeout: 8s
+      retries: 20
+
+  opencti:
+    image: opencti/platform:{{ opencti_version }}
+    restart: unless-stopped
+    networks: [frontend, backend]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      NODE_OPTIONS: --max-old-space-size=8096
+      APP__PORT: "8080"
+      APP__BASE_URL: http://127.0.0.1:8480
+      APP__ADMIN__EMAIL: ${OPENCTI_ADMIN_EMAIL}
+      APP__ADMIN__PASSWORD: ${OPENCTI_ADMIN_PASSWORD}
+      APP__ADMIN__TOKEN: ${OPENCTI_ADMIN_TOKEN}
+      APP__ENCRYPTION_KEY: ${OPENCTI_ENCRYPTION_KEY}
+      APP__HEALTH_ACCESS_KEY: ${OPENCTI_HEALTH_KEY}
+      REDIS__HOSTNAME: redis
+      REDIS__PORT: "6379"
+      ELASTICSEARCH__URL: http://elasticsearch:9200
+      ELASTICSEARCH__NUMBER_OF_REPLICAS: "0"
+      MINIO__ENDPOINT: minio
+      MINIO__PORT: "9000"
+      MINIO__USE_SSL: "false"
+      MINIO__ACCESS_KEY: opencti
+      MINIO__SECRET_KEY: ${OPENCTI_STORAGE_PASSWORD}
+      RABBITMQ__HOSTNAME: rabbitmq
+      RABBITMQ__PORT: "5672"
+      RABBITMQ__PORT_MANAGEMENT: "15672"
+      RABBITMQ__MANAGEMENT_SSL: "false"
+      RABBITMQ__USERNAME: opencti
+      RABBITMQ__PASSWORD: ${OPENCTI_QUEUE_PASSWORD}
+      SMTP__HOSTNAME: localhost
+      PROVIDERS__LOCAL__STRATEGY: LocalStrategy
+    depends_on:
+      redis:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -qO-, "http://localhost:8080/health?health_access_key=${OPENCTI_HEALTH_KEY}"]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+
+  worker:
+    image: opencti/worker:{{ opencti_version }}
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      OPENCTI_URL: http://opencti:8080
+      OPENCTI_TOKEN: ${OPENCTI_ADMIN_TOKEN}
+    depends_on:
+      opencti:
+        condition: service_healthy
+
+networks:
+  frontend:
+  backend:
+    internal: true
+
+volumes:
+  redisdata:
+  esdata:
+  s3data:
+  amqpdata:

@@ -1,0 +1,111 @@
+---
+- name: Deploy OpenCTI on Kali Violet
+  hosts: opencti
+  become: true
+  gather_facts: false
+  vars:
+    opencti_dir: /opt/kali-violet-opencti
+    opencti_version: "7.261127.0"
+    opencti_secrets_path: "{{ lab_secrets_dir }}/opencti.json"
+  pre_tasks:
+    - name: Wait for Violet to complete Cloud-Init
+      ansible.builtin.import_tasks: tasks/guest_ready.yml
+
+    - name: Verify the OpenCTI guest capacity
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Debian"
+          - ansible_facts.distribution_major_version == "12"
+          - ansible_facts.architecture == "x86_64"
+          - ansible_facts.processor_vcpus >= 8
+          - ansible_facts.memtotal_mb >= 22000
+          - (ansible_facts.mounts | selectattr('mount', 'equalto', '/') | first).size_total >= 110 * 1024**3
+
+  tasks:
+    - name: Prepare Docker dependencies
+      ansible.builtin.apt:
+        name: [ca-certificates, gpg]
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install Docker Engine and Compose
+      ansible.builtin.import_tasks: tasks/docker_engine.yml
+
+    - name: Prepare the controller credentials directory
+      ansible.builtin.file:
+        path: "{{ lab_secrets_dir }}"
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
+      become: false
+
+    - name: Generate stable OpenCTI credentials locally
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir }}/files/create-opencti-secrets.py"
+          - "{{ opencti_secrets_path }}"
+        creates: "{{ opencti_secrets_path }}"
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    - name: Load OpenCTI credentials from the controller
+      ansible.builtin.include_vars:
+        file: "{{ opencti_secrets_path }}"
+        name: opencti_secrets
+      no_log: true
+
+    - name: Prepare the OpenCTI service directory
+      ansible.builtin.file:
+        path: "{{ opencti_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Install the OpenCTI Compose stack
+      ansible.builtin.template:
+        src: opencti-compose.yml.j2
+        dest: "{{ opencti_dir }}/compose.yml"
+        mode: '0600'
+
+    - name: Install private OpenCTI environment variables
+      ansible.builtin.copy:
+        content: |
+          OPENCTI_ADMIN_EMAIL=admin@violet.invalid
+          OPENCTI_ADMIN_PASSWORD={{ opencti_secrets.admin_password }}
+          OPENCTI_ADMIN_TOKEN={{ opencti_secrets.admin_token }}
+          OPENCTI_ENCRYPTION_KEY={{ opencti_secrets.encryption_key }}
+          OPENCTI_HEALTH_KEY={{ opencti_secrets.health_key }}
+          OPENCTI_STORAGE_PASSWORD={{ opencti_secrets.storage_password }}
+          OPENCTI_QUEUE_PASSWORD={{ opencti_secrets.queue_password }}
+        dest: "{{ opencti_dir }}/.env"
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Install the RabbitMQ transfer settings
+      ansible.builtin.copy:
+        content: |
+          max_message_size = 536870912
+          consumer_timeout = 86400000
+        dest: "{{ opencti_dir }}/rabbitmq.conf"
+        mode: '0644'
+
+    - name: Reconcile the OpenCTI containers
+      ansible.builtin.command:
+        argv: [docker, compose, up, -d]
+        chdir: "{{ opencti_dir }}"
+      register: opencti_compose
+      changed_when: opencti_compose.stderr is search('(?m) (Created|Recreated|Started)\s*$')
+
+    - name: Wait for the authenticated OpenCTI health endpoint
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080/health?health_access_key={{ opencti_secrets.health_key }}"
+        use_proxy: false
+      register: opencti_health
+      until: opencti_health.status == 200
+      retries: 90
+      delay: 5
+      no_log: true
