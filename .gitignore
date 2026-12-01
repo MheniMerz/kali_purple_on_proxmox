@@ -1,3 +1,6 @@
+#proxmox auth token
+.token
+
 # Local .terraform directories
 **/.terraform/*
 
