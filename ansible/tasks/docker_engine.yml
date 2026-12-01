@@ -15,11 +15,11 @@
 - name: Verify the Docker signing key fingerprint
   ansible.builtin.command:
     argv: [gpg, --batch, --show-keys, --with-colons, /etc/apt/keyrings/docker.asc]
-  register: malcolm_docker_key
+  register: docker_key
   changed_when: false
   failed_when: >-
-    malcolm_docker_key.rc != 0 or
-    ':9DC858229FC7DD38854AE2D88D81803C0EBFCD88:' not in malcolm_docker_key.stdout
+    docker_key.rc != 0 or
+    ':9DC858229FC7DD38854AE2D88D81803C0EBFCD88:' not in docker_key.stdout
 
 - name: Add Docker's scoped apt source
   ansible.builtin.copy:
@@ -27,38 +27,15 @@
     mode: '0644'
     content: |
       deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable
-  register: malcolm_docker_source
+  register: docker_source
 
 - name: Install Docker Engine and the Compose plugin
   ansible.builtin.apt:
     name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
-    update_cache: "{{ malcolm_docker_source.changed }}"
-
-- name: Allow the provisioned administrator to manage Docker on Eminence
-  ansible.builtin.user:
-    name: "{{ ansible_user }}"
-    groups: docker
-    append: true
+    update_cache: "{{ docker_source.changed }}"
 
 - name: Enable Docker at boot
   ansible.builtin.systemd_service:
     name: docker
     state: started
     enabled: true
-
-- name: Persist the OpenSearch virtual memory setting
-  ansible.builtin.copy:
-    dest: /etc/sysctl.d/80-malcolm.conf
-    content: "vm.max_map_count = 262144\n"
-    mode: '0644'
-
-- name: Read the live OpenSearch virtual memory setting
-  ansible.builtin.command:
-    argv: [sysctl, -n, vm.max_map_count]
-  register: malcolm_map_count
-  changed_when: false
-
-- name: Apply the OpenSearch virtual memory setting
-  ansible.builtin.command:
-    argv: [sysctl, -w, vm.max_map_count=262144]
-  when: malcolm_map_count.stdout | int < 262144

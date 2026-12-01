@@ -31,6 +31,21 @@
     - name: Install Docker Engine and Compose
       ansible.builtin.import_tasks: tasks/docker_engine.yml
 
+    - name: Persist the Elasticsearch virtual memory setting
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/80-opencti.conf
+        content: "vm.max_map_count = 1048576\n"
+        mode: '0644'
+
+    - name: Read the live Elasticsearch virtual memory setting
+      ansible.builtin.command: sysctl -n vm.max_map_count
+      register: opencti_map_count
+      changed_when: false
+
+    - name: Apply the Elasticsearch virtual memory setting
+      ansible.builtin.command: sysctl -w vm.max_map_count=1048576
+      when: opencti_map_count.stdout | int < 1048576
+
     - name: Prepare the controller credentials directory
       ansible.builtin.file:
         path: "{{ lab_secrets_dir }}"
