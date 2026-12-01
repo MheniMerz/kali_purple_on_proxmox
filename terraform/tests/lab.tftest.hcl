@@ -222,3 +222,57 @@ run "reject_eminence_on_management_bridge" {
 
   expect_failures = [proxmox_vm_qemu.eminence]
 }
+
+run "plan_opencti_independently" {
+  command = plan
+
+  variables {
+    opencti = { vm_id = 6105 }
+  }
+
+  assert {
+    condition = (
+      keys(proxmox_vm_qemu.violet) == ["opencti"] &&
+      proxmox_vm_qemu.violet["opencti"].memory == 24576 &&
+      length(proxmox_vm_qemu.violet["opencti"].network) == 1 &&
+      proxmox_vm_qemu.violet["opencti"].ipconfig0 == "ip=dhcp"
+    )
+    error_message = "OpenCTI must provision independently with dedicated capacity and management only."
+  }
+}
+
+run "plan_greenbone_independently" {
+  command = plan
+
+  variables {
+    greenbone = {
+      vm_id            = 6106
+      discovery_bridge = "vmbr20"
+      discovery_cidr   = "198.51.100.13/24"
+    }
+  }
+
+  assert {
+    condition = (
+      keys(proxmox_vm_qemu.violet) == ["greenbone"] &&
+      proxmox_vm_qemu.violet["greenbone"].memory == 8192 &&
+      one([for nic in proxmox_vm_qemu.violet["greenbone"].network : nic.bridge if nic.id == 1]) == "vmbr20" &&
+      proxmox_vm_qemu.violet["greenbone"].ipconfig1 == "ip=198.51.100.13/24"
+    )
+    error_message = "Greenbone must provision independently with a separate discovery-side address."
+  }
+}
+
+run "reject_greenbone_discovery_on_management" {
+  command = plan
+
+  variables {
+    greenbone = {
+      vm_id            = 6106
+      discovery_bridge = "vmbr10"
+      discovery_cidr   = "192.0.2.13/24"
+    }
+  }
+
+  expect_failures = [proxmox_vm_qemu.violet]
+}
