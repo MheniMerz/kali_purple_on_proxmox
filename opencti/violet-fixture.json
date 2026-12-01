@@ -1,0 +1,38 @@
+{
+  "type": "bundle",
+  "id": "bundle--99df83f1-4181-4586-bf83-9455bcf8d902",
+  "objects": [
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--38ecde78-4231-41a0-996e-c9b22b60dfd3",
+      "created": "2025-01-01T00:00:00.000Z",
+      "modified": "2025-01-01T00:00:00.000Z",
+      "name": "Kali Violet synthetic domain indicator",
+      "description": "Fictional indicator for the isolated Kali Violet acceptance fixture.",
+      "pattern_type": "stix",
+      "pattern": "[domain-name:value = 'kali-violet-fixture.invalid']",
+      "valid_from": "2025-01-01T00:00:00Z"
+    },
+    {
+      "type": "malware",
+      "spec_version": "2.1",
+      "id": "malware--ca50ee5e-a3d3-4a81-8b9e-82fa123c4a94",
+      "created": "2025-01-01T00:00:00.000Z",
+      "modified": "2025-01-01T00:00:00.000Z",
+      "name": "Kali Violet synthetic family",
+      "description": "Fictional entity used to verify that the fixture relationship is searchable.",
+      "is_family": true
+    },
+    {
+      "type": "relationship",
+      "spec_version": "2.1",
+      "id": "relationship--15411efa-5d36-4ffc-8f9f-78c357dd129d",
+      "created": "2025-01-01T00:00:00.000Z",
+      "modified": "2025-01-01T00:00:00.000Z",
+      "relationship_type": "indicates",
+      "source_ref": "indicator--38ecde78-4231-41a0-996e-c9b22b60dfd3",
+      "target_ref": "malware--ca50ee5e-a3d3-4a81-8b9e-82fa123c4a94"
+    }
+  ]
+}
